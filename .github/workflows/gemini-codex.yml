@@ -1,0 +1,77 @@
+name: Gemini 拆解需求并生成 Codex 指令
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  issues: write
+
+jobs:
+  breakdown:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 调用 Gemini API 拆解 Issue 并自动评论
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          node << 'EOF'
+          async function main() {
+            const prompt = `你是一名资深技术负责人。请把下面的需求拆解成清晰、可直接交给 Codex 执行的开发任务清单，包含：
+          1. 任务目标（一句话）
+          2. 具体修改/实现步骤（分点列出）
+          3. 边界条件与注意事项
+          4. 验收标准
+
+          需求标题：${process.env.ISSUE_TITLE}
+          需求详情：${process.env.ISSUE_BODY || '无详细描述'}`;
+
+            // 注意：如需更换模型，把下方模型名改成你 API Key 当前可用的 Gemini 模型即可
+            const model = 'gemini-2.5-flash';
+            const geminiRes = await fetch(
+              `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${process.env.GEMINI_API_KEY}`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  contents: [{ parts: [{ text: prompt }] }],
+                }),
+              }
+            );
+
+            const geminiData = await geminiRes.json();
+            const reply =
+              geminiData?.candidates?.[0]?.content?.parts?.[0]?.text ||
+              `调用失败：${JSON.stringify(geminiData)}`;
+
+            const commentBody = `### 🤖 Gemini 任务拆解（可直接交给 Codex）\n\n${reply}`;
+
+            const ghRes = await fetch(
+              `https://api.github.com/repos/${process.env.REPO}/issues/${process.env.ISSUE_NUMBER}/comments`,
+              {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${process.env.GITHUB_TOKEN}`,
+                  'Content-Type': 'application/json',
+                  'User-Agent': 'github-actions',
+                },
+                body: JSON.stringify({ body: commentBody }),
+              }
+            );
+
+            if (!ghRes.ok) {
+              throw new Error(`评论失败: ${ghRes.status} ${await ghRes.text()}`);
+            }
+            console.log('已成功拆解并评论到 Issue #' + process.env.ISSUE_NUMBER);
+          }
+
+          main().catch((err) => {
+            console.error(err);
+            process.exit(1);
+          });
+          EOF
